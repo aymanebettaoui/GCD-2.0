@@ -1,0 +1,6 @@
+{
+  "name": "GCD 2.0 - Plateforme Intelligente de Gestion des Candidatures",
+  "description": "Plateforme web institutionnelle moderne et intelligente pour la gestion des candidatures, inscriptions et démarches administratives.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,105 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Fonctions d'aide à la sécurité ---
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserRole() {
+      return isAuthenticated() && request.auth.token.keys().hasAll(['role']) ? request.auth.token.role : null;
+    }
+
+    function getUserCedoc() {
+      return isAuthenticated() && request.auth.token.keys().hasAll(['cedoc']) ? request.auth.token.cedoc : null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // 1. Campagnes d'inscription doctorale
+    match /campagnes/{campagneId} {
+      allow read: if isAuthenticated();
+      allow write: if getUserRole() == 'administrateur';
+    }
+
+    // 2. Gestion des utilisateurs (Profils et rôles)
+    match /users/{userId} {
+      allow read: if isOwner(userId) || getUserRole() == 'administrateur';
+      // Interdiction absolue d'auto-attribution de privilèges admin ou directeur via le client
+      allow create, update: if getUserRole() == 'administrateur' || (isOwner(userId) && !request.resource.data.diff(resource != null ? resource.data : {}).affectedKeys().hasAny(['role']));
+    }
+
+    // 3. Candidatures doctorales et sous-collections
+    match /candidatures/{candidatureId} {
+      
+      // Lecture institutionnelle stricte par CEDoc ou assignation
+      allow read: if isAuthenticated() && (
+        resource.data.candidatId == request.auth.uid ||
+        resource.data.projetThese.directeurTheseId == request.auth.uid ||
+        (getUserRole() == 'directeur' && resource.data.projetThese.cedocRattachement == getUserCedoc()) ||
+        getUserRole() == 'administrateur'
+      );
+
+      // Création par le candidat pour son propre compte uniquement (état BROUILLON strict)
+      allow create: if isAuthenticated() && 
+        getUserRole() == 'candidat' && 
+        request.resource.data.candidatId == request.auth.uid &&
+        request.resource.data.etatWorkflow == 'BROUILLON' &&
+        !request.resource.data.keys().hasAny(['avisScientifique', 'decisionCedoc', 'immatriculationOfficielle']);
+
+      // Mise à jour client avec allowlist stricte des champs modifiables par le candidat
+      allow update: if isAuthenticated() && (
+        // Cas A : Modification du brouillon ou réponse à une demande de correction
+        (getUserRole() == 'candidat' && 
+         resource.data.candidatId == request.auth.uid && 
+         resource.data.etatWorkflow in ['BROUILLON', 'CORRECTION_REQUISE'] &&
+         request.resource.data.etatWorkflow == resource.data.etatWorkflow &&
+         request.resource.data.candidatId == resource.data.candidatId &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+           'etatWorkflow', 'avisScientifique', 'decisionCedoc', 'immatriculationOfficielle', 'scoreDossier'
+         ]))
+        
+        // Cas B : Candidat validant ses formalités d'inscription (Étape 5)
+        || (getUserRole() == 'candidat' && 
+            resource.data.candidatId == request.auth.uid && 
+            resource.data.etatWorkflow == 'ADMIS_CEDOC' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['formalitesInscription', 'etatWorkflow', 'dates']) &&
+            request.resource.data.etatWorkflow == 'EN_ATTENTE_INSCRIPTION_FINALE')
+      );
+
+      allow delete: if false;
+
+      // Sous-collection Corrections
+      match /corrections/{correctionId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid == resource.data.candidatId ||
+          getUserRole() in ['directeur_these', 'directeur', 'administrateur']
+        );
+        allow write: if false; // Géré par le backend Node.js (Firebase Admin SDK)
+      }
+
+      // Sous-collection AuditTrail (Immuable, écriture backend uniquement)
+      match /auditTrail/{auditId} {
+        allow read: if isAuthenticated() && getUserRole() == 'administrateur';
+        allow write: if false;
+      }
+    }
+
+    // 4. Notifications (Sécurisées : lecture destinataire, update uniquement du champ 'lu')
+    match /notifications/{notifId} {
+      allow read: if isAuthenticated() && resource.data.destinataireId == request.auth.uid;
+      allow update: if isAuthenticated() && 
+        resource.data.destinataireId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lu']);
+      allow create, delete: if false;
+    }
+
+    // Refus par défaut pour tout autre accès non explicitement autorisé
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
